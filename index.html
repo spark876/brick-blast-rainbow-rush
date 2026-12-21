@@ -93,7 +93,16 @@
     tone(freq, dur, "sine", vol, 0, delay);
     tone(freq * 2, dur * .45, "triangle", vol * .22, 0, delay);
   }
+  function hoho() {
+    if (muted) return;
+    for (let i = 0; i < 3; i++) {
+      tone(170, .28, "triangle", .09, -55, i * .36);
+      tone(340, .2, "sine", .03, -90, i * .36);
+      tone(85, .3, "sine", .05, -20, i * .36);
+    }
+  }
   const sfx = {
+    hoho,
     paddle: () => tone(262, .12, "triangle", .06, -40),
     wall: () => tone(196, .08, "sine", .035),
     brick: c => { const p = Math.max(0, c - 1) % 18, i = p < 10 ? p : 18 - p; chime(SCALE[i], .32, .055); },
@@ -114,6 +123,7 @@
     pad.lp.frequency.setTargetAtTime(560 + (lv % 10) * 45, now, 1.6);
   }
   function startPad() {
+    return; // ambient pad disabled
     if (muted) return;
     const c = ensureAudio(); if (!c) return;
     try {
@@ -544,7 +554,7 @@
       else if (s.phase === "aim") { if (s.t >= 1.3) { s.phase = "throw"; s.t = 0; pot = { x: s.x, y: s.brick.y - 6, vy: 30, rot: 0 }; sfx.laser(); } }
       else if (s.phase === "throw") {
         s.arm = Math.min(1, s.t / .15);
-        if (s.t >= .6) { s.phase = "duck"; s.t = 0; floatText(s.x, s.brick.y - 40, "HA HA HA!", "#ffd44d"); }
+        if (s.t >= .6) { s.phase = "duck"; s.t = 0; floatText(s.x, s.brick.y - 40, "HO HO HO!", "#ffd44d"); sfx.hoho(); }
       } else if (s.phase === "duck") {
         s.peek = Math.max(0, 1 - s.t / .6);
         if (s.t >= .6) { if (s.brick.alive) s.brick.flash = .25; santa = null; }
