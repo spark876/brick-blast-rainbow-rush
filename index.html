@@ -6,9 +6,9 @@
 <title>Brick Blast: Rainbow Rush</title>
 <style>
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: #07051a; overflow: hidden; font-family: system-ui, "Segoe UI", Roboto, sans-serif; color: #fff; -webkit-user-select: none; user-select: none; }
-  body { display: grid; place-items: center; }
-  #stage { position: relative; width: min(100vw, 150vh); aspect-ratio: 3 / 2; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #07051a; overflow: hidden; font-family: system-ui, "Segoe UI", Roboto, sans-serif; color: #fff; -webkit-user-select: none; user-select: none; }
+  body { display: grid; place-items: center; height: 100vh; height: 100dvh; }
+  #stage { position: relative; aspect-ratio: 3 / 2; height: min(100vh, 66.667vw); height: min(100dvh, 66.667vw); max-width: 100vw; max-height: 100vh; max-height: 100dvh; }
   canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: none; background: #0b0830; }
   .overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(6,3,28,.72); backdrop-filter: blur(3px); }
   .overlay.hidden { display: none; }
@@ -29,6 +29,12 @@
   .legend b { display: inline-block; width: 18px; height: 18px; line-height: 18px; border-radius: 50%; text-align: center; color: #111; font-size: 11px; margin-right: 6px; }
   kbd { background: rgba(255,255,255,.14); border-radius: 5px; padding: 1px 6px; font-family: inherit; }
   .row { display: flex; justify-content: center; flex-wrap: wrap; }
+  .themes { margin: 6px 0 2px; }
+  button.theme { margin: 3px; padding: 7px 12px; font-size: clamp(11px, 1.7vw, 14px); text-shadow: 0 1px 3px rgba(0,0,0,.6); box-shadow: 0 3px 0 rgba(0,0,0,.35); }
+  button.theme.active { outline: 3px solid #fff; outline-offset: 1px; }
+  button.theme:disabled { opacity: .45; cursor: not-allowed; transform: none; filter: grayscale(.6); }
+  button.zen { background: linear-gradient(180deg,#5cffb1,#1fa97a); box-shadow: 0 4px 0 #0f6a4c, 0 0 18px rgba(92,255,177,.4); color: #05301f; }
+  button.daily { background: linear-gradient(180deg,#ffd44d,#e0961a); box-shadow: 0 4px 0 #8a5a0c, 0 0 18px rgba(255,212,77,.4); color: #3a2400; }
   #mute { position: absolute; top: 8px; right: 10px; padding: 4px 10px; margin: 0; font-size: 14px; background: rgba(255,255,255,.12); box-shadow: none; }
 </style>
 </head>
@@ -50,39 +56,85 @@
 
   // ---------- persistence ----------
   const SAVE_KEY = "brick-blast-save-v1", SET_KEY = "brick-blast-settings";
-  let save = { unlocked: 1, stars: [], high: 0 };
+  let save = { unlocked: 1, stars: [], high: 0, daily: { last: 0, streak: 0 } };
+  let theme = "rainbow";
   let muted = false;
   try { Object.assign(save, JSON.parse(localStorage.getItem(SAVE_KEY) || "{}")); } catch {}
-  try { muted = !!JSON.parse(localStorage.getItem(SET_KEY) || "{}").muted; } catch {}
+  try { const st = JSON.parse(localStorage.getItem(SET_KEY) || "{}"); muted = !!st.muted; if (typeof st.theme === "string") theme = st.theme; } catch {}
   const persist = () => { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch {} };
-  const persistSettings = () => { try { localStorage.setItem(SET_KEY, JSON.stringify({ muted })); } catch {} };
+  const persistSettings = () => { try { localStorage.setItem(SET_KEY, JSON.stringify({ muted, theme })); } catch {} };
 
   // ---------- audio ----------
-  let actx = null;
-  function tone(freq, dur, type = "sine", vol = .06, slide = 0) {
-    if (muted) return;
+  let actx = null, pad = null;
+  const SCALE = [261.6, 293.7, 329.6, 392.0, 440.0, 523.3, 587.3, 659.3, 784.0, 880.0]; // C-major pentatonic
+  const CHORDS = [[130.8, 164.8, 196.0, 246.9], [110.0, 130.8, 164.8, 196.0], [87.3, 130.8, 174.6, 220.0], [98.0, 123.5, 146.8, 196.0]];
+  function ensureAudio() {
     try {
       actx ||= new (window.AudioContext || window.webkitAudioContext)();
       if (actx.state === "suspended") actx.resume();
-      const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+    } catch { actx = null; }
+    return actx;
+  }
+  function tone(freq, dur, type = "sine", vol = .06, slide = 0, delay = 0) {
+    if (muted) return;
+    const c = ensureAudio(); if (!c) return;
+    try {
+      const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + delay;
       o.type = type; o.frequency.setValueAtTime(freq, t);
       if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
-      g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + dur);
-      o.connect(g); g.connect(actx.destination); o.start(); o.stop(t + dur);
+      g.gain.setValueAtTime(.0001, t);
+      g.gain.linearRampToValueAtTime(vol, t + .01);
+      g.gain.exponentialRampToValueAtTime(.001, t + dur);
+      o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + .02);
     } catch {}
   }
+  // Kalimba-like chime: soft fundamental plus a quiet octave overtone.
+  function chime(freq, dur = .35, vol = .06, delay = 0) {
+    tone(freq, dur, "sine", vol, 0, delay);
+    tone(freq * 2, dur * .45, "triangle", vol * .22, 0, delay);
+  }
   const sfx = {
-    paddle: () => tone(260, .08, "triangle", .07),
-    wall: () => tone(180, .05, "sine", .04),
-    brick: c => tone(420 + c * 40, .09, "square", .035),
-    steel: () => tone(900, .05, "sawtooth", .03),
-    pu: () => { tone(520, .1, "sine", .07); setTimeout(() => tone(780, .14, "sine", .07), 70); },
-    bad: () => tone(200, .25, "sawtooth", .06, -120),
-    laser: () => tone(1200, .12, "square", .03, -800),
-    boom: () => tone(120, .3, "sawtooth", .08, -80),
-    lose: () => tone(300, .5, "sawtooth", .08, -220),
-    win: () => [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, .18, "triangle", .07), i * 110))
+    paddle: () => tone(262, .12, "triangle", .06, -40),
+    wall: () => tone(196, .08, "sine", .035),
+    brick: c => { const p = Math.max(0, c - 1) % 18, i = p < 10 ? p : 18 - p; chime(SCALE[i], .32, .055); },
+    tap: () => tone(330, .08, "triangle", .035),
+    steel: () => tone(700, .08, "triangle", .03),
+    pu: () => { chime(523.3, .3, .06); chime(784, .4, .06, .08); },
+    bad: () => tone(220, .4, "sine", .06, -90),
+    laser: () => tone(880, .14, "sine", .03, -420),
+    boom: () => { tone(110, .4, "triangle", .08, -50); tone(220, .3, "sine", .04, -90); },
+    lose: () => tone(330, .6, "sine", .07, -150),
+    shimmer: () => [1318.5, 1568, 1976, 2637].forEach((f, i) => chime(f, .7, .018, i * .07)),
+    win: () => [523.3, 659.3, 784, 1046.5].forEach((f, i) => chime(f, .5, .06, i * .11))
   };
+  function setPadChord(lv) {
+    if (!pad || !actx) return;
+    const chord = CHORDS[lv % CHORDS.length], now = actx.currentTime;
+    pad.oscs.forEach((o, i) => o.frequency.setTargetAtTime(chord[i], now, 1.6));
+    pad.lp.frequency.setTargetAtTime(560 + (lv % 10) * 45, now, 1.6);
+  }
+  function startPad() {
+    if (muted) return;
+    const c = ensureAudio(); if (!c) return;
+    try {
+      if (!pad) {
+        const out = c.createGain(); out.gain.value = 0;
+        const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 700; lp.Q.value = .3;
+        lp.connect(out); out.connect(c.destination);
+        const lfo = c.createOscillator(), lfoGain = c.createGain();
+        lfo.frequency.value = .07; lfoGain.gain.value = .012; lfo.connect(lfoGain); lfoGain.connect(out.gain); lfo.start();
+        const oscs = CHORDS[0].map((f, i) => {
+          const o = c.createOscillator(), g = c.createGain();
+          o.type = "sine"; o.frequency.value = f; o.detune.value = i % 2 ? 4 : -4; g.gain.value = .25;
+          o.connect(g); g.connect(lp); o.start(); return o;
+        });
+        pad = { out, lp, oscs };
+      }
+      pad.out.gain.setTargetAtTime(.035, c.currentTime, 2.5);
+      setPadChord(level);
+    } catch {}
+  }
+  function stopPad() { if (pad && actx) pad.out.gain.setTargetAtTime(0, actx.currentTime, .3); }
 
   // ---------- level generation ----------
   function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
@@ -99,8 +151,8 @@
     (r, c) => Math.abs(c - (r * 1.1 + .5)) < 1.1 || Math.abs(c - (11 - r * 1.1)) < 1.1,
     (r, c, R, rnd) => rnd() < .66
   ];
-  const buildLevel = i => {
-    const rnd = rng(i * 7919 + 13), tier = Math.floor(i / 10), R = 8 + (tier > 1 ? 1 : 0) + (i % 3 === 0 ? 1 : 0);
+  const buildLevel = (i, seed = i * 7919 + 13) => {
+    const rnd = rng(seed), tier = Math.floor(i / 10), R = 8 + (tier > 1 ? 1 : 0) + (i % 3 === 0 ? 1 : 0);
     const pat = PATTERNS[(i + Math.floor(i / 10)) % PATTERNS.length];
     const out = [];
     for (let r = 0; r < R + 1; r++) for (let c = 0; c < COLS; c++) {
@@ -130,16 +182,46 @@
     life:   { c: "#ff6b8b", l: "♥", w: .9, name: "EXTRA LIFE" },
     storm:  { c: "#ffffff", l: "Z", w: 1.2, name: "STORM" },
     x2:     { c: "#ffd54a", l: "2", w: 2, dur: 15, name: "SCORE x2" },
-    shrink: { c: "#8a8aa0", l: "-", w: 1, bad: 1, dur: 10, name: "SHRINK" },
-    fast:   { c: "#ff4d4d", l: ">", w: 1, bad: 1, dur: 8, name: "FAST BALL" }
+    shrink: { c: "#8a8aa0", l: "-", w: 1, bad: 1, dur: 6, name: "SHRINK" },
+    fast:   { c: "#ff4d4d", l: ">", w: 1, bad: 1, dur: 6, name: "FAST BALL" }
   };
   const PU_KEYS = Object.keys(PU), PU_TOTAL = PU_KEYS.reduce((s, k) => s + PU[k].w, 0);
-  const pickPU = () => { let r = Math.random() * PU_TOTAL; for (const k of PU_KEYS) { r -= PU[k].w; if (r <= 0) return k; } return "multi"; };
+  const BAD_TOTAL = PU_KEYS.reduce((t, k) => t + (PU[k].bad ? PU[k].w : 0), 0);
+  const pickPU = () => {
+    const noBad = mode !== "normal";
+    let r = Math.random() * (noBad ? PU_TOTAL - BAD_TOTAL : PU_TOTAL);
+    for (const k of PU_KEYS) { if (noBad && PU[k].bad) continue; r -= PU[k].w; if (r <= 0) return k; }
+    return "multi";
+  };
+
+  // ---------- themes ----------
+  const THEMES = [
+    { id: "rainbow", name: "Rainbow Rush", need: 0, bg: ["#1d0b4d", "#0d0a38", "#06152e"], hb: 0, hs: 360, sh: 0, ss: 360, glow: t => (t * 12 + level * 25) % 360, sw: ["#ff5f9e", "#ffd44d", "#4dd2ff"] },
+    { id: "sakura", name: "Sakura Twilight", need: 12, bg: ["#3a1346", "#27103a", "#160a2a"], hb: 315, hs: 70, sh: 320, ss: 50, glow: t => 330 + Math.sin(t * .25) * 18, sw: ["#ff8fb8", "#c26bd6", "#ffb38a"] },
+    { id: "ocean", name: "Deep Ocean", need: 30, bg: ["#04243f", "#06304f", "#021a2e"], hb: 165, hs: 85, sh: 175, ss: 60, glow: t => 195 + Math.sin(t * .22) * 16, sw: ["#33d6c4", "#2a8fe0", "#4c6cf0"] },
+    { id: "aurora", name: "Northern Lights", need: 54, bg: ["#06142a", "#0a2a3a", "#170a3a"], hb: 110, hs: 190, sh: 140, ss: 150, glow: t => 190 + Math.sin(t * .3) * 70, sw: ["#5cff9a", "#3cd0d0", "#a06bff"] }
+  ];
+  const totalStars = () => save.stars.reduce((t, v) => t + (v || 0), 0);
+  const themeUnlocked = th => totalStars() >= th.need;
+  let THEME = THEMES[0];
+  function setTheme(id, persistIt = true) {
+    const th = THEMES.find(x => x.id === id);
+    if (!th || !themeUnlocked(th)) return;
+    THEME = th; theme = th.id;
+    if (persistIt) persistSettings();
+  }
+  setTheme(theme, false);
+  const themeHue = h => (THEME.hb + (h / 360) * THEME.hs) % 360;
+
+  const dayKey = (offset = 0) => { const d = new Date(); d.setDate(d.getDate() + offset); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); };
+  const dailyIdx = () => 5 + (dayKey() * 7) % 25;
+  const streakNow = () => (save.daily.last === dayKey() || save.daily.last === dayKey(-1)) ? save.daily.streak : 0;
 
   // ---------- state ----------
-  let state = "menu", level = 0, score = 0, lives = 3, levelStartScore = 0, livesLostThisLevel = 0, levelStartLives = 3;
+  let mode = "normal", state = "menu", level = 0, score = 0, lives = 3, levelStartScore = 0, livesLostThisLevel = 0, levelStartLives = 3;
   let bricks = [], balls = [], drops = [], bolts = [], parts = [], floats = [], fx = {};
-  let paddle = { x: W / 2, w: 110, tw: 110, y: H - 44, h: 16 };
+  let paddle = { x: W / 2, w: 110, tw: 110, y: H - 44, h: 16, dip: 0, dv: 0 };
+  let rings = [], flowAmt = 0, flowOn = false, dryHits = 0;
   let santa = null, pot = null, santaTimer = 0, santaLeft = 0;
   let combo = 0, shake = 0, shield = false, laserCd = 0, banner = 0, bannerText = "", remaining = 0, time = 0, auto = false;
   const keys = new Set();
@@ -155,21 +237,25 @@
   }
 
   function loadLevel(i) {
-    level = i;
-    bricks = buildLevel(i).map(b => Object.assign(b, brickRect(b), { alive: true, flash: 0 }));
+    level = mode === "daily" ? dailyIdx() : i;
+    const defs = mode === "daily" ? buildLevel(level, dayKey()) : buildLevel(i);
+    bricks = defs.map(b => Object.assign(b, brickRect(b), { alive: true, flash: 0, bounce: 0, appear: -(b.r * .02 + b.c * .004) }));
     remaining = bricks.filter(b => b.kind !== "s").length;
-    drops = []; bolts = []; parts.length = 0; floats = []; fx = {}; shield = false; combo = 0;
+    drops = []; bolts = []; parts.length = 0; floats = []; rings = []; fx = {}; shield = false; combo = 0; dryHits = 0; flowAmt = 0; flowOn = false;
     paddle.x = W / 2; paddle.tw = 110; paddle.w = 110;
     balls = [newBall()];
-    santa = null; pot = null; santaLeft = 1 + Math.min(2, Math.floor(i / 10)); santaTimer = 6 + Math.random() * 6;
+    santa = null; pot = null; santaLeft = mode === "zen" ? 0 : 1 + Math.min(2, Math.floor(level / 10)); santaTimer = 6 + Math.random() * 6;
     livesLostThisLevel = 0;
     banner = 2; bannerText = `LEVEL ${i + 1}`;
   }
 
-  function startLevel(i, fresh) {
-    if (fresh) { score = 0; lives = 3; }
+  function startLevel(i, fresh, m = mode) {
+    mode = m;
+    startPad();
+    if (fresh) { score = 0; lives = mode === "daily" ? 5 : 3; }
     levelStartScore = score; levelStartLives = lives;
     loadLevel(i);
+    setPadChord(level);
     state = "playing";
     overlay.classList.add("hidden");
   }
@@ -201,8 +287,9 @@
       const a = Math.random() * TAU, v = Math.random() * sp + 40;
       parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40, life: .5 + Math.random() * .5, max: 1, s: 2 + Math.random() * 4, hue });
     }
-    if (parts.length > 700) parts.splice(0, parts.length - 700);
+    if (parts.length > 450) parts.splice(0, parts.length - 450);
   }
+  const ring = (x, y, max, hue, life = .45) => { rings.push({ x, y, max, hue, t: 0, life }); if (rings.length > 40) rings.shift(); };
   const floatText = (x, y, text, color = "#fff") => floats.push({ x, y, text, color, life: 1 });
 
   function addScore(n, x, y) {
@@ -216,22 +303,25 @@
     b.alive = false;
     if (b.kind !== "s") remaining--;
     const cx = b.x + BW / 2, cy = b.y + BH / 2;
-    burst(cx, cy, b.kind === "g" ? 48 : b.hue, b.kind === "x" ? 24 : 12);
+    const bh = b.kind === "g" ? 48 : b.kind === "x" ? 8 : b.kind === "s" ? 210 : themeHue(b.hue);
+    burst(cx, cy, bh, b.kind === "x" ? 24 : 12);
+    ring(cx, cy, b.kind === "x" ? 120 : 40, bh, b.kind === "x" ? .6 : .42);
     combo++;
     addScore(b.kind === "g" ? 150 : b.kind === "x" ? 40 : 10 * b.max, cx, cy);
-    sfx.brick(Math.min(combo, 12));
+    sfx.brick(combo);
     if (b.kind === "g" || Math.random() < .3) drops.push({ x: cx, y: cy, type: b.kind === "g" ? pickGood() : pickPU(), vy: 130 });
     if (b.kind === "x") {
-      shake = Math.max(shake, 9); sfx.boom();
+      shake = Math.max(shake, 9); sfx.boom(); ring(cx, cy, 170, 30, .75);
       for (const o of bricks) if (o.alive && o !== b && Math.abs(o.c - b.c) <= 1 && Math.abs(o.r - b.r) <= 1) damageBrick(o, 3, true);
     }
   }
   function pickGood() { let k; do k = pickPU(); while (PU[k].bad); return k; }
   function damageBrick(b, dmg, blast) {
     if (!b.alive) return;
+    if (b.kind !== "s") dryHits = 0;
     if (b.kind === "s") { if (blast) destroyBrick(b, true); else { sfx.steel(); b.flash = .15; } return; }
     b.hp -= dmg; b.flash = .12;
-    if (b.hp <= 0) destroyBrick(b, blast); else { addScore(2); sfx.brick(2); }
+    if (b.hp <= 0) destroyBrick(b, blast); else { addScore(2); sfx.tap(); if (b.max > 1) b.bounce = .25; }
   }
 
   function applyPU(type, x, y) {
@@ -265,8 +355,9 @@
   function loseBall() {
     state = "playing";
     if (balls.length) return;
-    lives--; livesLostThisLevel++; combo = 0; fx = {}; shield = false; shake = 10; sfx.lose();
-    if (lives <= 0) { gameOver(); return; }
+    if (mode !== "zen") { lives--; livesLostThisLevel++; }
+    combo = 0; dryHits = 0; fx = {}; shield = false; shake = 10; sfx.lose();
+    if (mode !== "zen" && lives <= 0) { gameOver(); return; }
     balls = [newBall()]; drops = []; bolts = [];
     paddle.tw = 110;
   }
@@ -274,12 +365,21 @@
   function completeLevel() {
     state = "complete";
     const st = livesLostThisLevel === 0 ? 3 : livesLostThisLevel === 1 ? 2 : 1;
-    save.stars[level] = Math.max(save.stars[level] || 0, st);
-    save.unlocked = Math.max(save.unlocked, Math.min(LEVELS, level + 2));
-    save.high = Math.max(save.high, score);
+    if (mode === "normal") {
+      save.stars[level] = Math.max(save.stars[level] || 0, st);
+      save.unlocked = Math.max(save.unlocked, Math.min(LEVELS, level + 2));
+      save.high = Math.max(save.high, score);
+    } else if (mode === "daily") {
+      const today = dayKey();
+      if (save.daily.last !== today) { save.daily.streak = save.daily.last === dayKey(-1) ? save.daily.streak + 1 : 1; save.daily.last = today; }
+    }
     persist(); sfx.win();
     for (let k = 0; k < 6; k++) burst(Math.random() * W, Math.random() * H / 2, Math.random() * 360, 30, 300);
-    if (level + 1 >= LEVELS) {
+    if (mode === "daily") {
+      show(`<h2>DAILY LEVEL CLEARED!</h2><div class="stars">🔥</div><p>Daily streak: <b>${save.daily.streak}</b> day${save.daily.streak === 1 ? "" : "s"}</p><p>Score <b>${score.toLocaleString()}</b></p><div class="row"><button data-act="menu">Main menu</button></div>`);
+    } else if (mode === "zen") {
+      show(`<h2>LEVEL ${level + 1} CLEARED</h2><div class="stars">☮</div><p>Zen mode · no pressure, keep going.</p><div class="row"><button class="zen" data-act="next">Next level ▶</button><button class="alt" data-act="menu">Main menu</button></div>`);
+    } else if (level + 1 >= LEVELS) {
       show(`<h1>YOU WIN!</h1><div class="stars">★★★</div><p>All ${LEVELS} levels cleared!</p><p>Final score <b>${score.toLocaleString()}</b></p><div class="row"><button data-act="menu">Main menu</button><button class="alt" data-act="levels">Level select</button></div>`);
     } else {
       show(`<h2>LEVEL ${level + 1} CLEARED!</h2><div class="stars">${"★".repeat(st)}<span style="opacity:.25">${"★".repeat(3 - st)}</span></div><p>Score <b>${score.toLocaleString()}</b> · Best <b>${save.high.toLocaleString()}</b></p><div class="row"><button data-act="next">Next level ▶</button><button class="alt" data-act="levels">Level select</button></div>`);
@@ -288,7 +388,7 @@
 
   function gameOver() {
     state = "over";
-    save.high = Math.max(save.high, score); persist();
+    if (mode === "normal") { save.high = Math.max(save.high, score); persist(); }
     show(`<h2>GAME OVER</h2><p>Level ${level + 1} · Score <b>${score.toLocaleString()}</b> · Best <b>${save.high.toLocaleString()}</b></p><div class="row"><button data-act="retry">Retry level</button><button class="alt" data-act="menu">Main menu</button></div>`);
   }
 
@@ -296,7 +396,11 @@
   function show(html) { panel.innerHTML = html; overlay.classList.remove("hidden"); }
   function menu() {
     state = "menu";
-    const cont = clamp(save.unlocked, 1, LEVELS);
+    const cont = clamp(save.unlocked, 1, LEVELS), stars = totalStars(), streak = streakNow(), done = save.daily.last === dayKey();
+    const themes = THEMES.map(t => {
+      const locked = !themeUnlocked(t);
+      return `<button class="theme${t.id === theme ? " active" : ""}" data-act="theme" data-id="${t.id}" ${locked ? "disabled" : ""} style="background:linear-gradient(135deg,${t.sw[0]},${t.sw[1]},${t.sw[2]})">${locked ? `🔒 ${t.need}★` : t.name}</button>`;
+    }).join("");
     show(`<h1>BRICK BLAST</h1><h2 style="margin-top:0;color:#ffd44d">Rainbow Rush</h2>
       <p>Smash every brick, catch power-ups, clear all ${LEVELS} levels!</p>
       <div class="legend">
@@ -305,10 +409,12 @@
         <span><b style="background:#b388ff">G</b>Mega ball</span><span><b style="background:#5cffb1">S</b>Slow ball</span>
         <span><b style="background:#ffe14d">C</b>Sticky</span><span><b style="background:#7ad7ff">B</b>Shield</span>
         <span><b style="background:#ff6b8b">♥</b>Extra life</span><span><b style="background:#fff">Z</b>Storm</span>
-        <span><b style="background:#ffd54a">2</b>Score x2</span><span><b style="background:#ff4d4d">&gt;</b>Bad: fast / shrink</span>
+        <span><b style="background:#ffd54a">2</b>Score x2</span><span><b style="background:#ff4d4d">&gt;</b>Dark aura = bad: fast / shrink</span>
       </div>
       <p>Move: mouse / touch / <kbd>←</kbd><kbd>→</kbd> · Launch &amp; shoot: click / <kbd>Space</kbd> · <kbd>P</kbd> pause · <kbd>M</kbd> mute</p>
       <div class="row"><button data-act="play">${save.unlocked > 1 ? `Continue (Level ${cont})` : "Play"}</button><button class="alt" data-act="levels">Level select</button></div>
+      <div class="row"><button class="zen" data-act="zen" title="Infinite lives, no bad power-ups, no Santa">☮ Zen Mode</button><button class="daily" data-act="daily">📅 Daily Level${done ? " ✓" : ""}${streak ? ` · 🔥${streak}` : ""}</button></div>
+      <p>Themes · ★ ${stars} earned</p><div class="themes">${themes}</div>
       <p>High score: <b>${save.high.toLocaleString()}</b></p>`);
   }
   function levelSelect() {
@@ -328,11 +434,15 @@
   panel.addEventListener("click", e => {
     const btn = e.target.closest("button"); if (!btn || btn.disabled) return;
     const a = btn.dataset.act;
-    if (a === "play") startLevel(clamp(save.unlocked, 1, LEVELS) - 1, true);
-    else if (a === "lvl") startLevel(Number(btn.dataset.i), true);
+    startPad();
+    if (a === "play") startLevel(clamp(save.unlocked, 1, LEVELS) - 1, true, "normal");
+    else if (a === "zen") startLevel(clamp(save.unlocked, 1, LEVELS) - 1, true, "zen");
+    else if (a === "daily") startLevel(dailyIdx(), true, "daily");
+    else if (a === "theme") { setTheme(btn.dataset.id); menu(); }
+    else if (a === "lvl") startLevel(Number(btn.dataset.i), true, "normal");
     else if (a === "levels") levelSelect();
     else if (a === "menu") menu();
-    else if (a === "next") startLevel(level + 1, false);
+    else if (a === "next") startLevel(mode === "zen" ? (level + 1) % LEVELS : level + 1, false);
     else if (a === "retry") startLevel(level, true);
     else if (a === "resume") togglePause();
   });
@@ -352,11 +462,26 @@
   window.addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
   window.addEventListener("blur", () => { keys.clear(); if (state === "playing") togglePause(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden && state === "playing") togglePause(); });
-  function toggleMute() { muted = !muted; muteBtn.textContent = muted ? "🔇" : "🔊"; persistSettings(); }
+  function toggleMute() { muted = !muted; muteBtn.textContent = muted ? "🔇" : "🔊"; persistSettings(); if (muted) stopPad(); else startPad(); }
   muteBtn.addEventListener("click", toggleMute);
   muteBtn.textContent = muted ? "🔇" : "🔊";
 
   // ---------- update ----------
+  // Last-brick assist: after several fruitless paddle hits, bend the bounce toward the nearest brick.
+  function assistCurve(b, s) {
+    let best = null, bd = Infinity;
+    for (const br of bricks) if (br.alive && br.kind !== "s") {
+      const d = Math.hypot(br.x + BW / 2 - b.x, br.y + BH / 2 - b.y);
+      if (d < bd) { bd = d; best = br; }
+    }
+    if (!best) return;
+    const cur = Math.atan2(b.vy, b.vx), tgt = Math.atan2(best.y + BH / 2 - b.y, best.x + BW / 2 - b.x);
+    const diff = Math.atan2(Math.sin(tgt - cur), Math.cos(tgt - cur)), a = cur + diff * .45;
+    let vx = Math.cos(a) * s, vy = Math.sin(a) * s;
+    if (vy > -s * .3) { vy = -s * .3; vx = Math.sign(vx || 1) * Math.sqrt(s * s - vy * vy); }
+    b.vx = vx; b.vy = vy;
+  }
+
   function ballStep(b, dt) {
     b.x += b.vx * dt; b.y += b.vy * dt;
     if (b.x < b.r) { b.x = b.r; b.vx = Math.abs(b.vx); sfx.wall(); }
@@ -371,7 +496,12 @@
       const off = clamp((b.x - paddle.x) / (paddle.w / 2), -1, 1), a = off * 1.15, s = ballSpeed();
       b.y = paddle.y - b.r;
       if (fx.sticky > 0) { b.stuck = true; b.off = b.x - paddle.x; b.vx = b.vy = 0; }
-      else { b.vx = Math.sin(a) * s; b.vy = -Math.cos(a) * s; }
+      else {
+        b.vx = Math.sin(a) * s; b.vy = -Math.cos(a) * s;
+        dryHits++;
+        if (remaining <= 2 && dryHits >= 3) assistCurve(b, s);
+      }
+      paddle.dip = 5; paddle.dv = 0;
       combo = 0; sfx.paddle(); return;
     }
     // bricks
@@ -482,7 +612,14 @@
     for (const k of Object.keys(fx)) if (fx[k] > 0) fx[k] -= dt;
     paddle.tw = 110 * (fx.wide > 0 ? 1.55 : 1) * (fx.shrink > 0 ? .62 : 1);
     paddle.w += (paddle.tw - paddle.w) * Math.min(1, dt * 12);
-    for (const b of bricks) if (b.flash > 0) b.flash -= dt;
+    for (const b of bricks) { if (b.flash > 0) b.flash -= dt; if (b.bounce > 0) b.bounce -= dt; b.appear += dt; }
+    paddle.dv += (-280 * paddle.dip - 22 * paddle.dv) * dt; paddle.dip += paddle.dv * dt;
+    for (const rg of rings) rg.t += dt / rg.life;
+    rings = rings.filter(rg => rg.t < 1);
+    const flow = combo >= 10;
+    if (flow && !flowOn) { flowOn = true; sfx.shimmer(); floatText(paddle.x, paddle.y - 46, "FLOW ✦", "#bff3ff"); }
+    else if (!flow) flowOn = false;
+    flowAmt += ((flow ? 1 : 0) - flowAmt) * Math.min(1, dt * 3);
 
     if (state === "playing") {
       const dir = fx.stun > 0 ? 0 : (keys.has("arrowright") || keys.has("d") ? 1 : 0) - (keys.has("arrowleft") || keys.has("a") ? 1 : 0);
@@ -509,7 +646,11 @@
       bolts = bolts.filter(l => l.y > 40);
 
       for (const d of drops) {
-        d.y += d.vy * dt;
+        const bad = PU[d.type].bad;
+        if (d.bx === undefined) { d.bx = d.x; d.age = 0; }
+        d.age += dt; d.y += d.vy * dt;
+        if (!bad && flowAmt > .5) d.bx += (paddle.x - d.bx) * Math.min(1, dt * 2.4);
+        d.x = bad ? d.bx + Math.sin(d.age * 8) * 9 : d.bx;
         if (d.y > paddle.y - 8 && d.y < paddle.y + paddle.h + 14 && Math.abs(d.x - paddle.x) < paddle.w / 2 + 14) { d.got = true; applyPU(d.type, d.x, d.y); }
         else if (d.y > H + 20) d.got = true;
       }
@@ -528,16 +669,39 @@
   function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
   function drawBackground() {
     const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, "#1d0b4d"); g.addColorStop(.55, "#0d0a38"); g.addColorStop(1, "#06152e");
+    g.addColorStop(0, THEME.bg[0]); g.addColorStop(.55, THEME.bg[1]); g.addColorStop(1, THEME.bg[2]);
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    const hue = (time * 12 + level * 25) % 360;
-    const gl = ctx.createRadialGradient(W / 2, H * .35, 20, W / 2, H * .35, 520);
-    gl.addColorStop(0, `hsla(${hue},90%,55%,.18)`); gl.addColorStop(1, "transparent");
+    const hue = THEME.glow(time);
+    const gl = ctx.createRadialGradient(W / 2, H * .35, 20, W / 2, H * .35, 520 + 160 * flowAmt);
+    gl.addColorStop(0, `hsla(${hue},90%,55%,${.18 + .22 * flowAmt})`); gl.addColorStop(1, "transparent");
     ctx.fillStyle = gl; ctx.fillRect(0, 0, W, H);
-    for (const s of stars) { ctx.globalAlpha = .5 + .5 * Math.sin(time * 2 + s.h); ctx.fillStyle = `hsl(${s.h},90%,80%)`; ctx.fillRect(s.x, s.y, s.s, s.s); }
+    for (const s of stars) { ctx.globalAlpha = .5 + .5 * Math.sin(time * 2 + s.h); ctx.fillStyle = `hsl(${(THEME.sh + s.h / 360 * THEME.ss) % 360},90%,80%)`; ctx.fillRect(s.x, s.y, s.s, s.s); }
     ctx.globalAlpha = 1;
   }
+  const glowSprites = new Map();
+  function glowSprite(hue) {
+    const key = Math.round(hue / 10) % 36;
+    let sp = glowSprites.get(key);
+    if (!sp) {
+      sp = document.createElement("canvas"); sp.width = sp.height = 32;
+      const c = sp.getContext("2d"), h = key * 10, g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
+      g.addColorStop(0, `hsla(${h},100%,82%,1)`); g.addColorStop(.35, `hsla(${h},100%,62%,.55)`); g.addColorStop(1, `hsla(${h},100%,55%,0)`);
+      c.fillStyle = g; c.beginPath(); c.arc(16, 16, 16, 0, TAU); c.fill();
+      glowSprites.set(key, sp);
+    }
+    return sp;
+  }
   function drawBrick(b) {
+    const t = clamp(b.appear / .4, 0, 1);
+    if (t <= 0) return;
+    const e = 1 - Math.pow(1 - t, 3), cx = b.x + BW / 2, cy = b.y + BH / 2;
+    let sc = .8 + .2 * e;
+    if (b.bounce > 0) { const p = 1 - b.bounce / .25; sc *= 1 + .16 * Math.sin(Math.PI * p) * (1 - p * .5); }
+    ctx.save(); ctx.globalAlpha = e; ctx.translate(cx, cy); ctx.scale(sc, sc); ctx.translate(-cx, -cy);
+    drawBrickBody(b);
+    ctx.restore();
+  }
+  function drawBrickBody(b) {
     const x = b.x, y = b.y;
     if (b.kind === "s") {
       const g = ctx.createLinearGradient(x, y, x, y + BH); g.addColorStop(0, "#c5ccd8"); g.addColorStop(.5, "#7b8494"); g.addColorStop(1, "#4b5262");
@@ -547,7 +711,7 @@
       return;
     }
     const light = 48 + (b.hp - 1) * 0 + (b.flash > 0 ? 22 : 0);
-    let hue = b.hue, sat = 85;
+    let hue = themeHue(b.hue), sat = 85;
     if (b.kind === "g") { hue = 48; sat = 100; }
     if (b.kind === "x") { hue = 8; sat = 95; }
     const g = ctx.createLinearGradient(x, y, x, y + BH);
@@ -565,7 +729,7 @@
     if (b.kind === "x") { ctx.fillStyle = "#fff"; ctx.font = "bold 14px system-ui"; ctx.textAlign = "center"; ctx.fillText("✸", x + BW / 2, y + BH / 2 + 5); }
   }
   function drawPaddle() {
-    const x = paddle.x - paddle.w / 2, y = paddle.y;
+    const x = paddle.x - paddle.w / 2, y = paddle.y + paddle.dip;
     ctx.save();
     const hue = fx.laser > 0 ? 0 : fx.sticky > 0 ? 50 : 195;
     ctx.shadowColor = `hsl(${hue},100%,60%)`; ctx.shadowBlur = 20;
@@ -580,10 +744,10 @@
     ctx.fillStyle = "rgba(255,255,255,.15)"; ctx.fillRect(0, 48, W, 2);
     ctx.textAlign = "left"; ctx.fillStyle = "#fff"; ctx.font = "bold 20px system-ui";
     ctx.fillText(`SCORE ${score.toLocaleString()}`, 18, 31);
-    ctx.textAlign = "center"; ctx.fillStyle = "#ffd44d"; ctx.fillText(`LEVEL ${level + 1}/${LEVELS}`, W / 2, 31);
+    ctx.textAlign = "center"; ctx.fillStyle = mode === "zen" ? "#5cffb1" : "#ffd44d"; ctx.fillText(mode === "daily" ? "DAILY LEVEL" : mode === "zen" ? `ZEN · LEVEL ${level + 1}` : `LEVEL ${level + 1}/${LEVELS}`, W / 2, 31);
     ctx.textAlign = "right"; ctx.fillStyle = "#ff6b8b";
-    ctx.fillText("♥".repeat(Math.min(lives, 9)), W - 56, 31);
-    if (combo >= 4) { ctx.textAlign = "left"; ctx.fillStyle = `hsl(${(time * 200) % 360},100%,70%)`; ctx.font = "bold 16px system-ui"; ctx.fillText(`COMBO x${mult()}`, 220, 31); }
+    ctx.fillText(mode === "zen" ? "♥ ∞" : "♥".repeat(Math.min(lives, 9)), W - 56, 31);
+    if (combo >= 4) { ctx.textAlign = "left"; ctx.fillStyle = `hsl(${(time * 200) % 360},100%,70%)`; ctx.font = "bold 16px system-ui"; ctx.fillText(`COMBO x${mult()}${flowAmt > .3 ? "  ✦ FLOW" : ""}`, 220, 31); }
     // active effects
     let ex = 14; ctx.textAlign = "center"; ctx.font = "bold 12px system-ui";
     for (const k of Object.keys(fx)) {
@@ -604,7 +768,13 @@
     if (shield) { ctx.save(); ctx.strokeStyle = "#7ad7ff"; ctx.shadowColor = "#7ad7ff"; ctx.shadowBlur = 16; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(0, H - 3); ctx.lineTo(W, H - 3); ctx.stroke(); ctx.restore(); }
     for (const d of drops) {
       const p = PU[d.type];
-      ctx.save(); ctx.shadowColor = p.c; ctx.shadowBlur = 14;
+      if (p.bad) {
+        const pr = 32 + Math.sin(time * 7) * 5, ag = ctx.createRadialGradient(d.x, d.y, 4, d.x, d.y, pr);
+        ag.addColorStop(0, "rgba(10,0,20,.9)"); ag.addColorStop(.65, "rgba(50,0,60,.5)"); ag.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = ag; ctx.beginPath(); ctx.arc(d.x, d.y, pr, 0, TAU); ctx.fill();
+        ctx.strokeStyle = `rgba(255,70,100,${.4 + .3 * Math.sin(time * 9)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(d.x, d.y, pr * .8, 0, TAU); ctx.stroke();
+      }
+      ctx.save(); ctx.shadowColor = p.bad ? "#000" : p.c; ctx.shadowBlur = 14;
       ctx.fillStyle = p.c; rr(d.x - 17, d.y - 11, 34, 22, 11); ctx.fill(); ctx.restore();
       ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.lineWidth = 2; rr(d.x - 17, d.y - 11, 34, 22, 11); ctx.stroke();
       ctx.fillStyle = "#111"; ctx.font = "bold 15px system-ui"; ctx.textAlign = "center"; ctx.fillText(p.l, d.x, d.y + 5);
@@ -623,7 +793,14 @@
     }
     drawPaddle();
     drawSanta();
-    for (const p of parts) { ctx.globalAlpha = clamp(p.life * 1.6, 0, 1); ctx.fillStyle = `hsl(${p.hue},95%,62%)`; ctx.fillRect(p.x - p.s / 2, p.y - p.s / 2, p.s, p.s); }
+    for (const rg of rings) {
+      const k = 1 - Math.pow(1 - rg.t, 3);
+      ctx.globalAlpha = (1 - rg.t) * .7; ctx.strokeStyle = `hsl(${rg.hue},100%,75%)`; ctx.lineWidth = 1 + 4 * (1 - rg.t);
+      ctx.beginPath(); ctx.arc(rg.x, rg.y, rg.max * k, 0, TAU); ctx.stroke();
+    }
+    ctx.globalCompositeOperation = "lighter";
+    for (const p of parts) { const rad = p.s * 2.4; ctx.globalAlpha = clamp(p.life * 1.6, 0, 1) * .9; ctx.drawImage(glowSprite(p.hue), p.x - rad, p.y - rad, rad * 2, rad * 2); }
+    ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
     ctx.textAlign = "center"; ctx.font = "bold 16px system-ui";
     for (const f of floats) { ctx.globalAlpha = clamp(f.life * 1.5, 0, 1); ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y); }
@@ -651,7 +828,7 @@
     requestAnimationFrame(frame);
   }
 
-  window.__bb = { get state() { return state; }, get level() { return level; }, get score() { return score; }, get lives() { return lives; }, get balls() { return balls.length; }, get remaining() { return remaining; }, set auto(v) { auto = v; }, give(t) { applyPU(t, paddle.x, paddle.y - 50); }, start: i => startLevel(i, true), santa() { santaTimer = 0; }, get hasPot() { return !!pot; }, get stun() { return fx.stun || 0; } };
+  window.__bb = { get state() { return state; }, get level() { return level; }, get score() { return score; }, get lives() { return lives; }, get balls() { return balls.length; }, get remaining() { return remaining; }, set auto(v) { auto = v; }, give(t) { applyPU(t, paddle.x, paddle.y - 50); }, start: (i, m) => startLevel(i, true, m), set combo(v) { combo = v; }, get flow() { return flowAmt; }, get dry() { return dryHits; }, get mode() { return mode; }, get theme() { return theme; }, get stars() { return totalStars(); }, setStars(n) { save.stars = [n]; }, setTheme, get dip() { return paddle.dip; }, get parts() { return parts.length; }, santa() { santaTimer = 0; }, get hasPot() { return !!pot; }, get stun() { return fx.stun || 0; } };
   menu();
   requestAnimationFrame(frame);
 })();
